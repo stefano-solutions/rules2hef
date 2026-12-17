@@ -1,0 +1,6 @@
+__pycache__/
+*.egg-info/
+*.npz
+*.onnx
+*.hef
+*.har

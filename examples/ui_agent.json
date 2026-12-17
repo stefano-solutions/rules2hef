@@ -1,0 +1,20 @@
+{
+  "name": "ui_agent",
+  "inputs": {
+    "flags": ["dialog_open", "button_ok_visible", "inventory_full"],
+    "categories": {"screen": ["map", "menu", "battle", "shop"]},
+    "numbers": {"hp": [0, 100], "energy": [0, 1]}
+  },
+  "actions": ["tap_ok", "heal", "attack", "charge", "open_menu", "discard_items", "close", "wait"],
+  "default": "wait",
+  "rules": [
+    {"when": {"dialog_open": true, "button_ok_visible": true}, "then": "tap_ok", "priority": 100},
+    {"when": {"dialog_open": true}, "then": "close", "priority": 90},
+    {"when": {"screen": "battle", "hp": "<30"}, "then": "heal", "priority": 50},
+    {"when": {"screen": "battle", "energy": ">=0.8"}, "then": "charge", "priority": 40},
+    {"when": {"screen": "battle"}, "then": "attack", "priority": 30},
+    {"when": {"inventory_full": true, "screen": ["map", "menu"]}, "then": "discard_items", "priority": 20},
+    {"when": {"screen": "shop"}, "then": "close", "priority": 10},
+    {"when": {"screen": "map"}, "then": "open_menu"}
+  ]
+}
