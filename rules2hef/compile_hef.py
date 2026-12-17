@@ -79,7 +79,7 @@ def main(argv=None):
     arrays = dict(np.load(a.npz))
     onnx_path = Path(a.out).with_suffix('.onnx')
     f_in, f_out = build_onnx(arrays, onnx_path)
-    print(f'ONNX {onnx_path}: {f_in} features -> {f_out} actions')
+    print(f'ONNX {onnx_path}: {f_in} features -> {f_out} outputs')
 
     runner = ClientRunner(hw_arch=a.hw_arch)
     runner.translate_onnx_model(
@@ -93,18 +93,23 @@ def main(argv=None):
     runner.optimize(calib)
     print(f'optimized with {len(calib)} calibration rows')
 
+    na = len(json.loads(str(arrays['meta']))['actions']) if 'meta' in arrays else f_out
     x = arrays['check_x'].astype(np.float32)
     y = arrays['check_y']
-    ref = float_logits(arrays, x).argmax(1)
+    zf = float_logits(arrays, x)
+    ref = zf[:, :na].argmax(1)
     with runner.infer_context(InferenceContext.SDK_QUANTIZED) as ctx:
         q = np.asarray(runner.infer(ctx, x.reshape(-1, 1, 1, f_in))).reshape(len(x), -1)
-    agree = float((q.argmax(1) == ref).mean())
+    agree = float((q[:, :na].argmax(1) == ref).mean())
     report = {
+        'hw_arch': a.hw_arch,
         'rows': len(x),
         'float_top1': float((ref == y).mean()),
-        'quantized_top1': float((q.argmax(1) == y).mean()),
+        'quantized_top1': float((q[:, :na].argmax(1) == y).mean()),
         'agreement': agree,
     }
+    if f_out > na:  # yes/no question head: same sign as the float net
+        report['question_agreement'] = float(((q[:, na:] > 0) == (zf[:, na:] > 0)).mean())
     print('CHECK ' + json.dumps(report))
     if agree < a.min_agree:
         print(f'quantized net agrees only {agree:.3f} < {a.min_agree} - no HEF')

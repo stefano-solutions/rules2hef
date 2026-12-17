@@ -34,6 +34,8 @@ def test_train_save_decide(tmp_path):
     rs = RuleSet.load(EXAMPLE)
     enc, net, report, calib, check = train(rs, samples=20000, epochs=15, log=lambda _m: None)
     assert report['agree'] > 0.97
+    assert report['question_acc'] > 0.97
+    assert report['accepted_acc'] >= 0.98 and report['coverage'] > 0.8
     path = save(tmp_path / 'm.npz', rs, net, calib, check, report)
     dec = Decider(path)
     state = {
@@ -44,8 +46,12 @@ def test_train_save_decide(tmp_path):
         'hp': 12,
         'energy': 0.2,
     }
-    assert dec.decide(state)[0] == 'heal'
+    r = dec.decide(state)
+    assert r.best == 'heal' and r.action == 'heal' and 0.5 < r.confidence <= 1.0
+    assert r.answers == {'in_danger': True, 'can_charge': False, 'needs_cleanup': False}
     assert Encoder(rs).encode(state).shape == (enc.size,)
+    # the saved model carries the full rule set (bench compares the HEF with it)
+    assert dec.rules.rules == rs.rules and dec.rules.decide(state) == 'heal'
 
 
 def test_onnx_matches_the_numpy_net(tmp_path):
@@ -54,6 +60,34 @@ def test_onnx_matches_the_numpy_net(tmp_path):
     _e, net, report, calib, check = train(rs, samples=2000, epochs=2, log=lambda _m: None)
     arrays = dict(np.load(save(tmp_path / 'm.npz', rs, net, calib, check, report)))
     f_in, f_out = build_onnx(arrays, tmp_path / 'm.onnx')
-    assert (f_in, f_out) == (calib.shape[1], len(rs.actions))
+    assert (f_in, f_out) == (calib.shape[1], len(rs.actions) + len(rs.questions))
     onnx.checker.check_model(str(tmp_path / 'm.onnx'))
     assert float_logits(arrays, check[0]).shape == (len(check[0]), f_out)
+
+
+def test_calibration_helpers():
+    from rules2hef.model import abstain_threshold, ece, fit_temperature, softmax
+
+    rng = np.random.default_rng(0)
+    y = rng.integers(0, 4, 3000)
+    z = rng.standard_normal((3000, 4))
+    z[np.arange(3000), y] += 1.0
+    z *= 4.0  # overconfident logits
+    t = fit_temperature(z, y)
+    assert t > 1.5
+    assert ece(softmax(z, t), y) < ece(softmax(z), y)
+    thr = abstain_threshold(softmax(z, t), y, 0.95)
+    p = softmax(z, t)
+    keep = p.max(1) >= thr
+    assert (p.argmax(1) == y)[keep].mean() >= 0.95
+
+
+def test_abstain_returns_none(tmp_path):
+    rs = RuleSet.load(EXAMPLE)
+    _e, net, report, calib, check = train(rs, samples=3000, epochs=2, log=lambda _m: None)
+    report['abstain_below'] = 1.01  # nothing is confident enough
+    dec = Decider(save(tmp_path / 'm.npz', rs, net, calib, check, report))
+    state = dict.fromkeys(rs.flags, False) | {'screen': 'map', 'hp': 50, 'energy': 0.1}
+    r = dec.decide(state)
+    assert r.action is None and r.best in rs.actions
+    assert dec.decide(state, abstain=False).action == r.best

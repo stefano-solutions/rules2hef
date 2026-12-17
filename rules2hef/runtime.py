@@ -2,18 +2,31 @@
 
     from rules2hef.runtime import Decider
     d = Decider('model.npz', hef='model.hef')      # hef=None -> CPU
-    action, probs = d.decide({'screen': 'battle', 'hp': 20, 'dialog_open': False})
+    r = d.decide({'screen': 'battle', 'hp': 20, 'dialog_open': False})
+    r.action        # None when the model abstains (confidence below the calibrated threshold)
+    r.confidence    # calibrated top-1 probability
+    r.answers       # {question: True/False} for the rule set's yes/no questions
 
 The HailoRT path needs the `hailo_platform` Python package that matches the installed HailoRT
 (4.x for Hailo-8/8L, 5.x for Hailo-10H). The input stays float32; HailoRT quantizes on the host.
 """
 
 import json
+from dataclasses import dataclass, field
 
 import numpy as np
 
-from .model import Encoder
+from .model import Encoder, softmax
 from .rules import RuleSet
+
+
+@dataclass
+class Decision:
+    action: object  # str, or None when the model abstains
+    confidence: float
+    best: str  # top-1 action even when abstaining
+    probs: dict = field(default_factory=dict)
+    answers: dict = field(default_factory=dict)
 
 
 class Decider:
@@ -30,8 +43,12 @@ class Decider:
                 },
                 'actions': meta['actions'],
                 'default': meta['default'],
+                'questions': meta.get('questions') or {},
+                'rules': meta.get('rules') or [],
             }
         )
+        self.temperature = float(meta.get('temperature', 1.0))
+        self.abstain_below = float(meta.get('abstain_below', 0.0))
         self.encoder = Encoder(self.rules)
         n = len([k for k in d.files if k.startswith('w')])
         self._w = [d[f'w{i}'] for i in range(n)]
@@ -47,11 +64,15 @@ class Decider:
                 x = np.maximum(x, 0)
         return x
 
-    def decide(self, state):
-        z = np.asarray(self.logits(self.encoder.encode(state)[None])).reshape(-1)
-        p = np.exp(z - z.max())
-        p /= p.sum()
-        return self.rules.actions[int(p.argmax())], dict(zip(self.rules.actions, p.tolist()))
+    def decide(self, state, abstain=True):
+        z = np.asarray(self.logits(self.encoder.encode(state)[None]), np.float64).reshape(-1)
+        na = len(self.rules.actions)
+        p = softmax(z[:na], self.temperature)
+        best = self.rules.actions[int(p.argmax())]
+        conf = float(p.max())
+        answers = {q: bool(v > 0) for q, v in zip(self.rules.questions, z[na:])}
+        action = None if abstain and conf < self.abstain_below else best
+        return Decision(action, conf, best, dict(zip(self.rules.actions, p.tolist())), answers)
 
     def close(self):
         if self._hef:

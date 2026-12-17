@@ -50,6 +50,21 @@ It is a *System One* style classifier: it picks one of a fixed set of actions an
   `default`.
 - Full example: [examples/ui_agent.json](examples/ui_agent.json).
 
+## Confidence, abstaining and yes/no questions
+
+- **Calibrated confidence.** After training, a softmax temperature is fitted on held-out states,
+  so a confidence of 0.9 means "right about 9 times out of 10".
+- **Abstain.** From the same held-out states rules2hef picks the lowest confidence at which the
+  accepted decisions still reach `--target-acc` (default 0.99). Below it, `decide()` returns
+  `action=None` and your code falls back to the rule engine (or a safe default). The idea of
+  calibrated choices comes from [Von](https://github.com/wfzyx/von).
+- **Yes/no questions.** Optional named conditions next to the rules, answered by a second
+  (sigmoid) head of the same network on the same chip:
+
+```json
+"questions": {"in_danger": {"screen": "battle", "hp": "<20"}, "can_charge": {"energy": ">=0.8"}}
+```
+
 ## Usage
 
 ```bash
@@ -58,6 +73,7 @@ pip install -e .                       # numpy only; onnx is needed for the comp
 rules2hef check examples/ui_agent.json
 rules2hef train examples/ui_agent.json --out model.npz            # + --traces decisions.jsonl
 rules2hef decide model.npz '{"screen": "battle", "hp": 20, "dialog_open": false}'
+# {"action": "heal", "best": "heal", "confidence": 0.99, "answers": {"in_danger": false, ...}}
 
 # on the x86 machine with the Hailo Dataflow Compiler installed:
 python3 -m rules2hef.compile_hef --npz model.npz --hw-arch hailo10h --out model.hef
@@ -68,14 +84,35 @@ rules2hef decide model.npz '{"screen": "battle", "hp": 20}' --hef model.hef
 
 Traces are JSON lines: `{"state": {...}, "action": "heal"}`.
 
-Example run (`examples/ui_agent.json`, 50 000 samples, 9 features, 8 actions):
+### End to end in two commands
+
+```bash
+# on your workstation: check + train + compile on the DFC host (ssh/rsync, key auth), per target
+rules2hef e2e examples/ui_agent.json --dfc-host user@dfc-host \
+    --hw-arch hailo10h --hw-arch hailo8l \
+    --dfc-python 'hailo10h=$HOME/dfc5/bin/python,hailo8l=$HOME/dfc3/bin/python'
+
+# on the device with the Hailo chip: latency, HEF vs CPU net, HEF vs the rule engine
+rules2hef bench e2e_out/model.npz e2e_out/model_hailo10h.hef
+```
+
+The Hailo-10H needs Dataflow Compiler 5.x; Hailo-8/8L need DFC 3.x, hence one Python per target.
+
+### Validated end to end (examples/ui_agent.json)
+
+50 000 sampled states, 9 features, 8 actions, 3 questions; Raspberry Pi 5 + Hailo-10H with
+HailoRT 5.5. The model was compiled with DFC 5.3 for hailo10h and DFC 3.x for hailo8l.
 
 | step | result |
 |---|---|
-| MLP vs. rules, held out | 99.7 % agreement |
-| hailo10h quantized vs. float | 99.95 % agreement, top-1 99.6 % |
-| HEF size | 94 kB |
-| on the Hailo-10H (Pi 5) | 0.96 ms per decision, 500/500 equal to the CPU net |
+| train (numpy, Pi 5 CPU) | 6 s; held-out agreement with the rules 99.64 %, questions 99.67 % |
+| calibration | temperature 0.79, ECE 0.0027 -> 0.0022, abstain below 0.445, coverage 100 % |
+| compile hailo10h (23 s) | quantized vs float 99.95 %, questions 99.77 %, HEF 94 kB |
+| compile hailo8l (19 s) | quantized vs float 99.95 %, questions 99.77 %, HEF 267 kB |
+| on the Hailo-10H | open 0.11 s, **0.7 ms per decision**, 500/500 equal to the CPU net |
+| HEF vs the rule engine (2000 fresh states) | **99.95 %** actions, 99.78 % questions |
+
+The hailo8l HEF compiles and passes the emulator check; it has not been run on a Hailo-8L yet.
 
 ## How the compile works
 
@@ -85,6 +122,9 @@ Example run (`examples/ui_agent.json`, 50 000 samples, 9 features, 8 actions):
 - The SDK emulator then runs 2000 held-out rows. No HEF is written if the quantized model agrees
   with the float model on fewer than 95 % of them (`--min-agree`).
 - Input stays float32 on the device; HailoRT quantizes on the host side.
+- On the device, rules2hef uses the HailoRT InferModel API (the Hailo-10H does not implement the
+  older configure/vstreams path) with a round-robin scheduled VDevice, so other processes can
+  share the chip.
 
 The Hailo Dataflow Compiler and HailoRT are not part of this project; get them from the
 [Hailo Developer Zone](https://hailo.ai/developer-zone/). Check the DFC licence before you share
@@ -105,12 +145,18 @@ compiled HEFs or benchmark numbers.
 - [hailo-ai/hailo_model_zoo](https://github.com/hailo-ai/hailo_model_zoo) - pre-trained models and
   compile recipes.
 
+## Using the HEF from Elixir / Nerves
+
+The HEF is an ordinary single-input, single-output network: input `[1, 1, F]` float32 features in
+the order of `rules2hef.model.Encoder`, output `[1, 1, A + Q]` logits (actions, then questions).
+[nx_hailo](https://github.com/vittoriabitton/nx_hailo) and
+[bodge_hailo](https://github.com/lawik/bodge_hailo) can load it like any other HEF; port the
+encoder (a few lines) and the softmax/temperature to Elixir.
+
 ## Limits
 
 - Fixed inputs and actions: change the rule set, then retrain and recompile.
 - The model imitates the rules (and traces). It does not reason beyond them; keep the rule engine
   as the reference and compare in shadow mode before you trust the model.
-- Status 0.1.1: tested end to end on a Raspberry Pi 5 with a Hailo-10H (HailoRT 5.5): the
-  example HEF opened in 0.13 s, took 0.96 ms per decision and matched the CPU net on 500 of 500
-  held-out rows. Hailo-8/8L builds are not tested yet.
+- Status 0.2.0: see *Validated end to end* above.
 - English README, MIT licence.

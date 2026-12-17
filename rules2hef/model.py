@@ -67,15 +67,22 @@ class MLP:
             acts.append(x)
         return acts
 
-    def step(self, x, y, lr=1e-3):
+    def step(self, x, y, lr=1e-3, yq=None):
+        """One Adam step. Outputs [:A] are the action logits (softmax), the last yq.shape[1]
+        outputs answer yes/no questions (sigmoid)."""
         acts = self._forward(x)
-        z = acts[-1] - acts[-1].max(1, keepdims=True)
+        out = acts[-1]
+        nq = 0 if yq is None else yq.shape[1]
+        a_out = out[:, : out.shape[1] - nq]
+        z = a_out - a_out.max(1, keepdims=True)
         p = np.exp(z)
         p /= p.sum(1, keepdims=True)
         loss = float(-np.log(p[np.arange(len(y)), y] + 1e-9).mean())
-        g = p
-        g[np.arange(len(y)), y] -= 1
-        g /= len(y)
+        p[np.arange(len(y)), y] -= 1
+        g = p / len(y)
+        if nq:
+            sq = 1 / (1 + np.exp(-out[:, -nq:]))
+            g = np.concatenate([g, (sq - yq) / len(y)], 1)
         gw, gb = [], []
         for i in range(len(self.w) - 1, -1, -1):
             gw.insert(0, acts[i].T @ g)
@@ -103,28 +110,102 @@ def load_traces(path, rules):
     return out
 
 
-def train(rules, samples=50000, hidden=(64, 64), epochs=20, traces=(), seed=0, log=print):
-    """-> (encoder, mlp, report). Labels come from the rule engine; traces are added as they are."""
+def softmax(z, temperature=1.0):
+    z = np.asarray(z, np.float64) / temperature
+    z = z - z.max(-1, keepdims=True)
+    p = np.exp(z)
+    return p / p.sum(-1, keepdims=True)
+
+
+def ece(p, y, bins=10):
+    """Expected calibration error of the top-1 confidence."""
+    conf, hit = p.max(1), p.argmax(1) == y
+    edges = np.linspace(0, 1, bins + 1)
+    err = 0.0
+    for lo, hi in zip(edges, edges[1:]):
+        m = (conf > lo) & (conf <= hi)
+        if m.any():
+            err += m.mean() * abs(conf[m].mean() - hit[m].mean())
+    return float(err)
+
+
+def fit_temperature(z, y):
+    """Temperature that minimizes the negative log-likelihood (grid search, no SciPy)."""
+    grid = np.exp(np.linspace(np.log(0.25), np.log(8.0), 61))
+    nll = [-np.log(softmax(z, t)[np.arange(len(y)), y] + 1e-12).mean() for t in grid]
+    return float(grid[int(np.argmin(nll))])
+
+
+def abstain_threshold(p, y, target):
+    """Lowest confidence whose accepted decisions still reach `target` accuracy (else 1.0)."""
+    conf, hit = p.max(1), p.argmax(1) == y
+    order = np.argsort(-conf)
+    acc = np.cumsum(hit[order]) / np.arange(1, len(order) + 1)
+    ok = np.nonzero(acc >= target)[0]
+    return float(conf[order][ok[-1]]) if len(ok) else 1.0
+
+
+def train(
+    rules,
+    samples=50000,
+    hidden=(64, 64),
+    epochs=20,
+    traces=(),
+    seed=0,
+    target_acc=0.99,
+    log=print,
+):
+    """-> (encoder, mlp, report, calib rows, check rows).
+
+    Labels come from the rule engine; traces are added as they are. The held-out tenth is split
+    in two: the first half fits the softmax temperature and the abstain threshold (decisions below
+    it go back to the rules), the second half measures them."""
     rng = np.random.default_rng(seed)
     enc = Encoder(rules)
-    pairs = [(s, rules.decide(s)) for s in (enc.sample(rng) for _ in range(samples))]
-    pairs += list(traces)
+    states = [enc.sample(rng) for _ in range(samples)]
+    pairs = [(s, rules.decide(s)) for s in states] + list(traces)
     x = np.stack([enc.encode(s) for s, _a in pairs])
     y = np.array([rules.actions.index(a) for _s, a in pairs])
-    cut = int(len(x) * 0.9)
+    nq = len(rules.questions)
+    yq = np.array([rules.answers(s) for s, _a in pairs], np.float32).reshape(len(pairs), nq)
     order = rng.permutation(len(x))
-    tr, te = order[:cut], order[cut:]
-    net = MLP([enc.size, *hidden, len(rules.actions)], seed)
-    acc = 0.0
+    cut = int(len(x) * 0.9)
+    tr, held = order[:cut], order[cut:]
+    cal, ev = held[: len(held) // 2], held[len(held) // 2 :]
+    na = len(rules.actions)
+    net = MLP([enc.size, *hidden, na + nq], seed)
     for ep in range(epochs):
         rng.shuffle(tr)
         for i in range(0, len(tr), 256):
-            net.step(x[tr[i : i + 256]], y[tr[i : i + 256]])
-        acc = float((net.logits(x[te]).argmax(1) == y[te]).mean())
+            b = tr[i : i + 256]
+            net.step(x[b], y[b], yq=yq[b] if nq else None)
+        acc = float((net.logits(x[ev])[:, :na].argmax(1) == y[ev]).mean())
         log(f'epoch {ep + 1}: held-out agreement with the rules {acc:.4f}')
-    report = {'samples': len(x), 'features': enc.size, 'actions': len(rules.actions), 'agree': acc}
+    z_cal, z_ev = net.logits(x[cal]), net.logits(x[ev])
+    temp = fit_temperature(z_cal[:, :na], y[cal])
+    thr = abstain_threshold(softmax(z_cal[:, :na], temp), y[cal], target_acc)
+    p_ev = softmax(z_ev[:, :na], temp)
+    taken = p_ev.max(1) >= thr
+    report = {
+        'samples': len(x),
+        'features': enc.size,
+        'actions': na,
+        'questions': nq,
+        'agree': float((p_ev.argmax(1) == y[ev]).mean()),
+        'temperature': round(temp, 4),
+        'ece_raw': round(ece(softmax(z_ev[:, :na]), y[ev]), 4),
+        'ece_calibrated': round(ece(p_ev, y[ev]), 4),
+        'abstain_below': round(thr, 4),
+        'target_acc': target_acc,
+        'coverage': round(float(taken.mean()), 4),
+        'accepted_acc': round(float((p_ev.argmax(1) == y[ev])[taken].mean()), 4)
+        if taken.any()
+        else None,
+    }
+    if nq:
+        report['question_acc'] = round(float(((z_ev[:, na:] > 0) == (yq[ev] > 0.5)).mean()), 4)
     calib = x[tr[: min(1024, len(tr))]]
-    check = (x[te[:2000]], y[te[:2000]])
+    check = (x[ev[:2000]], y[ev[:2000]])
     return enc, net, report, calib, check
 
 
@@ -137,6 +218,10 @@ def save(path, rules, net, calib, check, report):
         'numbers': {k: list(v) for k, v in rules.numbers.items()},
         'actions': rules.actions,
         'default': rules.default,
+        'questions': rules.questions,
+        'rules': rules.rules,
+        'temperature': report.get('temperature', 1.0),
+        'abstain_below': report.get('abstain_below', 0.0),
         'report': report,
     }
     np.savez(

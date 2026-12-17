@@ -26,11 +26,48 @@ def main(argv=None):
     t.add_argument('--hidden', default='64,64', help='hidden layer sizes, e.g. 128,64')
     t.add_argument('--epochs', type=int, default=20)
     t.add_argument('--traces', help='JSONL {"state": {...}, "action": "..."} to learn as well')
+    t.add_argument(
+        '--target-acc', type=float, default=0.99, help='accuracy the accepted decisions must keep'
+    )
     d = sub.add_parser('decide', help='run the model on one state (CPU or --hef)')
     d.add_argument('npz')
     d.add_argument('state', help='JSON object')
     d.add_argument('--hef')
+    e = sub.add_parser('e2e', help='check + train + remote DFC compile per --hw-arch + report')
+    e.add_argument('rules')
+    e.add_argument('--dfc-host', required=True, help='user@host with the Dataflow Compiler')
+    e.add_argument(
+        '--dfc-python',
+        default='python3',
+        help="DFC python on the host, or per target: 'hailo10h=/p1,hailo8l=/p2'",
+    )
+    e.add_argument('--hw-arch', action='append', help='hailo10h, hailo8, hailo8l (repeatable)')
+    e.add_argument('--workdir', default='e2e_out')
+    e.add_argument('--samples', type=int, default=50000)
+    b = sub.add_parser('bench', help='on the device: HEF vs CPU net and vs the rule engine')
+    b.add_argument('npz')
+    b.add_argument('hef')
+    b.add_argument('--rows', type=int, default=500)
+    b.add_argument('--states', type=int, default=2000)
     a = ap.parse_args(argv)
+
+    if a.cmd == 'e2e':
+        from .pipeline import e2e
+
+        e2e(
+            a.rules,
+            a.hw_arch or ['hailo10h'],
+            a.dfc_host,
+            a.workdir,
+            a.dfc_python,
+            samples=a.samples,
+        )
+        return 0
+    if a.cmd == 'bench':
+        from .pipeline import bench
+
+        bench(a.npz, a.hef, a.rows, a.states)
+        return 0
 
     if a.cmd == 'check':
         rs = RuleSet.load(a.rules)
@@ -40,15 +77,18 @@ def main(argv=None):
         rs = RuleSet.load(a.rules)
         traces = load_traces(a.traces, rs) if a.traces else ()
         hidden = tuple(int(h) for h in a.hidden.split(','))
-        _enc, net, report, calib, check = train(rs, a.samples, hidden, a.epochs, traces=traces)
+        _enc, net, report, calib, check = train(
+            rs, a.samples, hidden, a.epochs, traces=traces, target_acc=a.target_acc
+        )
         print(f'saved {save(a.out, rs, net, calib, check, report)}: {json.dumps(report)}')
         return 0
     from .runtime import Decider
 
     dec = Decider(a.npz, hef=a.hef)
     try:
-        action, probs = dec.decide(json.loads(a.state))
-        print(json.dumps({'action': action, 'p': round(probs[action], 4)}))
+        r = dec.decide(json.loads(a.state))
+        out = {'action': r.action, 'best': r.best, 'confidence': round(r.confidence, 4)}
+        print(json.dumps(out | ({'answers': r.answers} if r.answers else {})))
     finally:
         dec.close()
     return 0
