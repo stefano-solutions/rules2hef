@@ -75,6 +75,7 @@ Example run (`examples/ui_agent.json`, 50 000 samples, 9 features, 8 actions):
 | MLP vs. rules, held out | 99.7 % agreement |
 | hailo10h quantized vs. float | 99.95 % agreement, top-1 99.6 % |
 | HEF size | 94 kB |
+| on the Hailo-10H (Pi 5) | 0.96 ms per decision, 500/500 equal to the CPU net |
 
 ## How the compile works
 
@@ -109,6 +110,7 @@ compiled HEFs or benchmark numbers.
 - Fixed inputs and actions: change the rule set, then retrain and recompile.
 - The model imitates the rules (and traces). It does not reason beyond them; keep the rule engine
   as the reference and compare in shadow mode before you trust the model.
-- Status 0.1.0: training and the hailo10h compile are tested end to end; the HailoRT runtime
-  path (`--hef`) is not yet tested on a device.
+- Status 0.1.1: tested end to end on a Raspberry Pi 5 with a Hailo-10H (HailoRT 5.5): the
+  example HEF opened in 0.13 s, took 0.96 ms per decision and matched the CPU net on 500 of 500
+  held-out rows. Hailo-8/8L builds are not tested yet.
 - English README, MIT licence.

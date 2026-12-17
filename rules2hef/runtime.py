@@ -59,40 +59,38 @@ class Decider:
 
 
 class _HailoNet:
-    """Minimal HailoRT wrapper: one VDevice, one network, blocking inference."""
+    """Minimal HailoRT wrapper with the InferModel API (HailoRT 4.18+ and 5.x; the Hailo-10H
+    does not implement the older configure/vstreams path). The VDevice uses the round-robin
+    scheduler, so other processes in the same group_id can share the device."""
 
-    def __init__(self, hef_path):
-        from hailo_platform import (
-            HEF,
-            ConfigureParams,
-            FormatType,
-            HailoStreamInterface,
-            InferVStreams,
-            InputVStreamParams,
-            OutputVStreamParams,
-            VDevice,
-        )
+    def __init__(self, hef_path, group_id='SHARED', timeout_ms=1000):
+        from hailo_platform import FormatType, HailoSchedulingAlgorithm, VDevice
 
-        self._hef = HEF(hef_path)
-        self._dev = VDevice()
-        params = ConfigureParams.create_from_hef(self._hef, interface=HailoStreamInterface.PCIe)
-        self._ng = self._dev.configure(self._hef, params)[0]
-        self._ng_params = self._ng.create_params()
-        self._in = InputVStreamParams.make(self._ng, format_type=FormatType.FLOAT32)
-        self._out = OutputVStreamParams.make(self._ng, format_type=FormatType.FLOAT32)
-        self._in_name = self._hef.get_input_vstream_infos()[0].name
-        self._infer = InferVStreams
-        self._act = self._ng.activate(self._ng_params)
-        self._act.__enter__()
-        self._pipe = InferVStreams(self._ng, self._in, self._out)
-        self._pipe.__enter__()
+        params = VDevice.create_params()
+        params.group_id = group_id
+        params.scheduling_algorithm = HailoSchedulingAlgorithm.ROUND_ROBIN
+        self._dev = VDevice(params)
+        self._model = self._dev.create_infer_model(str(hef_path))
+        self._model.input().set_format_type(FormatType.FLOAT32)
+        self._out = self._model.outputs[0]
+        self._out.set_format_type(FormatType.FLOAT32)
+        self._cfg = self._model.configure()
+        self._cfg.__enter__()
+        self._bind = self._cfg.create_bindings()
+        self._buf = np.empty(self._out.shape, np.float32)
+        self._bind.output(self._out.name).set_buffer(self._buf)
+        self._shape = tuple(self._model.input().shape)  # (1, 1, F) - NHWC without batch
+        self._timeout = timeout_ms
 
     def run(self, x):
-        x = np.asarray(x, np.float32).reshape(len(x), 1, 1, -1)  # NHWC
-        out = self._pipe.infer({self._in_name: x})
-        return np.asarray(next(iter(out.values()))).reshape(len(x), -1)
+        rows = []
+        for row in np.asarray(x, np.float32):
+            inp = np.ascontiguousarray(row.reshape(self._shape))
+            self._bind.input().set_buffer(inp)
+            self._cfg.run([self._bind], self._timeout)
+            rows.append(self._buf.reshape(-1).copy())
+        return np.stack(rows)
 
     def close(self):
-        self._pipe.__exit__(None, None, None)
-        self._act.__exit__(None, None, None)
+        self._cfg.__exit__(None, None, None)
         self._dev.release()
