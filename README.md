@@ -109,4 +109,6 @@ compiled HEFs or benchmark numbers.
 - Fixed inputs and actions: change the rule set, then retrain and recompile.
 - The model imitates the rules (and traces). It does not reason beyond them; keep the rule engine
   as the reference and compare in shadow mode before you trust the model.
+- Status 0.1.0: training and the hailo10h compile are tested end to end; the HailoRT runtime
+  path (`--hef`) is not yet tested on a device.
 - English README, MIT licence.
