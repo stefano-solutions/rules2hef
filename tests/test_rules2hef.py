@@ -91,3 +91,13 @@ def test_abstain_returns_none(tmp_path):
     r = dec.decide(state)
     assert r.action is None and r.best in rs.actions
     assert dec.decide(state, abstain=False).action == r.best
+
+
+def test_sampler_covers_sparse_flag_states():
+    rs = RuleSet.from_dict(
+        {'inputs': {'flags': [f'f{i}' for i in range(24)]}, 'actions': ['a', 'b'], 'rules': []}
+    )
+    rng = np.random.default_rng(0)
+    counts = [sum(Encoder(rs).sample(rng).values()) for _ in range(2000)]
+    # "one button visible" states must be common, not ~1e-6 as with a fixed 0.5 per flag
+    assert sum(c <= 2 for c in counts) > 100 and sum(c >= 20 for c in counts) > 100

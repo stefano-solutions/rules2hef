@@ -32,9 +32,12 @@ class Encoder:
         return np.array(out, np.float32)
 
     def sample(self, rng):
-        """A random state; numbers lean towards the thresholds the rules use."""
+        """A random state. The share of true flags is drawn per state, so sparse states (one
+        or two flags set, the usual case for "which buttons are visible" inputs) are as common
+        as dense ones; a fixed 0.5 almost never produced them with 20+ flags."""
         r = self.rules
-        s = {f: bool(rng.random() < 0.5) for f in r.flags}
+        density = rng.random()
+        s = {f: bool(rng.random() < density) for f in r.flags}
         s.update({k: v[rng.integers(len(v))] for k, v in r.categories.items()})
         for k, (lo, hi) in r.numbers.items():
             s[k] = float(rng.uniform(lo, hi))
