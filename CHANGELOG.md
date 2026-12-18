@@ -3,7 +3,7 @@
 ## unreleased
 
 - `rules2hef check --traces log.jsonl` lints on logged states instead of sampled ones.
-- GitHub Actions CI.
+- GitHub Actions CI (Python 3.10 / 3.12 / 3.13); requires Python 3.10+ (3.9 is no longer tested).
 
 ## 0.3.0
 
