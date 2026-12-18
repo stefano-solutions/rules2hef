@@ -46,16 +46,21 @@ def shadowed(rules):
     return out
 
 
-def lint(rules, samples=20000, seed=0):
+def lint(rules, samples=20000, seed=0, states=None):
+    """`states`: real states (e.g. the states of a traces file) to check instead of sampled ones;
+    rules with narrow conjunctions are then judged on the states that really occur."""
     rng = np.random.default_rng(seed)
     enc = Encoder(rules)
+    states = list(states) if states is not None else None
+    if states is not None:
+        samples = len(states)
     n = len(rules.rules)
     matched, won = [0] * n, [0] * n
     actions = dict.fromkeys(rules.actions, 0)
     q_true = dict.fromkeys(rules.questions, 0)
     fallback = 0
-    for _ in range(samples):
-        s = enc.sample(rng)
+    for k in range(samples):
+        s = states[k] if states is not None else enc.sample(rng)
         for i, r in enumerate(rules.rules):
             matched[i] += rules.matches(r.get('when'), s)
         w = rules.winner(s)
@@ -74,7 +79,7 @@ def lint(rules, samples=20000, seed=0):
         if i in shadow:
             warnings.append(f'rule {i} ({then}) is shadowed by rule {shadow[i]}: it never wins')
         elif not matched[i]:
-            warnings.append(f'rule {i} ({then}) matched none of {samples} sampled states')
+            warnings.append(f'rule {i} ({then}) matched none of {samples} states')
         elif not won[i]:
             warnings.append(f'rule {i} ({then}) matches but never wins in {samples} states')
     for a, c in actions.items():
@@ -86,6 +91,7 @@ def lint(rules, samples=20000, seed=0):
     return {
         'name': rules.name,
         'samples': samples,
+        'real_states': states is not None,
         'rules': [
             {'rule': i, 'then': r['then'], 'matched': matched[i], 'won': won[i]}
             for i, r in enumerate(rules.rules)

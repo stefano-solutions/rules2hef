@@ -190,3 +190,24 @@ def test_public_api_and_version(capsys):
     with pytest.raises(SystemExit):
         main(['--version'])
     assert capsys.readouterr().out.strip() == f'rules2hef {rules2hef.__version__}'
+
+
+def test_lint_on_real_states_from_traces(tmp_path, capsys):
+    rs = small([{'when': {'a': True, 'b': True, 'c': 'y'}, 'then': 'q'}])
+    p = tmp_path / 't.jsonl'
+    p.write_text('{"state": {"a": true, "b": true, "c": "y"}, "action": "q"}\n' * 3)
+    rep = lint(rs, states=[{'a': True, 'b': True, 'c': 'y'}] * 3)
+    assert rep['real_states'] and rep['rules'][0]['won'] == 3 and rep['no_rule_share'] == 0
+    spec = tmp_path / 'r.json'
+    spec.write_text(
+        json.dumps(
+            {
+                'inputs': {'flags': ['a', 'b'], 'categories': {'c': ['x', 'y']}},
+                'actions': ['q', 'r'],
+                'default': 'r',
+                'rules': [{'when': {'a': True, 'b': True, 'c': 'y'}, 'then': 'q'}],
+            }
+        )
+    )
+    assert main(['check', str(spec), '--traces', str(p)]) == 0
+    assert 'of 3 logged states' in capsys.readouterr().out

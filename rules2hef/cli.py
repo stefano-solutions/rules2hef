@@ -25,6 +25,7 @@ def main(argv=None):
     c.add_argument('--samples', type=int, default=20000)
     c.add_argument('--strict', action='store_true', help='exit 1 when there are warnings')
     c.add_argument('--json', action='store_true', help='print the full lint report as JSON')
+    c.add_argument('--traces', help='lint on the states of this traces JSONL instead of samples')
     x = sub.add_parser('explain', help='which rule decides a state (the rule engine itself)')
     x.add_argument('rules')
     x.add_argument('state', help='JSON object')
@@ -82,14 +83,16 @@ def main(argv=None):
         from .lint import lint
 
         rs = RuleSet.load(a.rules)
-        rep = lint(rs, a.samples)
+        states = [st for st, _a in load_traces(a.traces, rs)] if a.traces else None
+        rep = lint(rs, a.samples, states=states)
         if a.json:
             print(json.dumps(rep, indent=1))
         else:
             print(
                 f'{rs.name}: {len(rs.rules)} rules, {len(rs.actions)} actions, '
                 f'{len(rs.questions)} questions; no rule matches '
-                f'{rep["no_rule_share"]:.1%} of {a.samples} sampled states (default '
+                f'{rep["no_rule_share"]:.1%} of {rep["samples"]} '
+                f'{"logged" if states is not None else "sampled"} states (default '
                 f'{rs.default!r})'
             )
             for w in rep['warnings']:
