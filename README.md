@@ -48,7 +48,26 @@ It is a *System One* style classifier: it picks one of a fixed set of actions an
   `"<30"`, `">=0.5"`, `"10..20"`.
 - The matching rule with the highest `priority` wins (ties: the earlier rule); no match gives
   `default`.
+- A state may leave inputs out: a missing flag is false, a missing category matches nothing,
+  a missing number is the minimum of its range.
+- Rules may carry a `"note"`. Unknown keys in rules and inputs are errors (typos); other
+  top-level keys are free for your own data.
 - Full example: [examples/ui_agent.json](examples/ui_agent.json).
+
+### Lint and explain
+
+`rules2hef check` validates the rule set and looks for rules that can never decide anything:
+
+- a rule *shadowed* by another rule whose conditions are a subset of its own and which wins the
+  tie (exact, static check);
+- on sampled states: rules that never match or never win, actions no state reaches, questions
+  that are always true or false.
+
+```bash
+rules2hef check rules.json --strict        # exit 1 on warnings (CI); --json for the full report
+rules2hef explain rules.json '{"screen": "battle", "hp": 10}'
+# {"action": "heal", "rule": 2, "when": {...}, "matching_rules": [2, 4], "unknown_inputs": [], ...}
+```
 
 ## Confidence, abstaining and yes/no questions
 
@@ -82,7 +101,25 @@ python3 -m rules2hef.compile_hef --npz model.npz --hw-arch hailo10h --out model.
 rules2hef decide model.npz '{"screen": "battle", "hp": 20}' --hef model.hef
 ```
 
-Traces are JSON lines: `{"state": {...}, "action": "heal"}`.
+Traces are JSON lines: `{"state": {...}, "action": "heal"}`. Lines with an action that is not in
+the rule set are skipped and counted.
+
+### Python API
+
+```python
+from rules2hef import Decider, RuleSet, lint, save, train
+
+rs = RuleSet.load('rules.json')
+assert not lint(rs)['warnings']
+enc, net, report, calib, check = train(rs, samples=50000)
+save('model.npz', rs, net, calib, check, report)
+
+d = Decider('model.npz')                # Decider('model.npz', hef='model.hef') on the device
+state = {'screen': 'battle', 'hp': 20}
+r = d.decide(state)
+action = r.action or rs.decide(state)   # None = abstained: fall back to the rule engine
+d.close()
+```
 
 ### End to end in two commands
 
@@ -158,5 +195,5 @@ encoder (a few lines) and the softmax/temperature to Elixir.
 - Fixed inputs and actions: change the rule set, then retrain and recompile.
 - The model imitates the rules (and traces). It does not reason beyond them; keep the rule engine
   as the reference and compare in shadow mode before you trust the model.
-- Status 0.2.0: see *Validated end to end* above.
+- Status 0.3.0: see *Validated end to end* above and [CHANGELOG.md](CHANGELOG.md).
 - English README, MIT licence.

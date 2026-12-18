@@ -4,12 +4,23 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rules2hef"
-version = "0.2.1"
+version = "0.3.0"
 description = "JSON rule set -> small decision model -> Hailo HEF"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.9"
 dependencies = ["numpy"]
+keywords = ["hailo", "hef", "npu", "rules", "decision-model", "raspberry-pi", "edge-ai"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.urls]
+Homepage = "https://github.com/stefano-solutions/rules2hef"
+Changelog = "https://github.com/stefano-solutions/rules2hef/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 compile = ["onnx"]

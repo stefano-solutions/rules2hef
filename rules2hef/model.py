@@ -102,15 +102,27 @@ class MLP:
         return loss
 
 
-def load_traces(path, rules):
-    """Optional recorded decisions: JSONL lines {"state": {...}, "action": "..."}."""
-    out = []
-    for line in Path(path).read_text().splitlines():
-        if line.strip():
-            d = json.loads(line)
-            if d.get('action') in rules.actions:
-                out.append((d['state'], d['action']))
+def load_traces(path, rules, strict=False):
+    """Optional recorded decisions: JSONL lines {"state": {...}, "action": "..."}.
+
+    Lines whose action is not in the rule set are skipped (strict=True raises instead); the
+    number of skipped lines is in the returned list's `skipped` attribute."""
+    out = _Traces()
+    for n, line in enumerate(Path(path).read_text().splitlines(), 1):
+        if not line.strip():
+            continue
+        d = json.loads(line)
+        if d.get('action') in rules.actions and isinstance(d.get('state'), dict):
+            out.append((d['state'], d['action']))
+        elif strict:
+            raise ValueError(f'{path}:{n}: unknown action {d.get("action")!r} or no state')
+        else:
+            out.skipped += 1
     return out
+
+
+class _Traces(list):
+    skipped = 0
 
 
 def softmax(z, temperature=1.0):
