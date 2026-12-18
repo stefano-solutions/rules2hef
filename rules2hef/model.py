@@ -7,6 +7,7 @@ Feature vector (fixed order, all values in 0..1):
 """
 
 import json
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
@@ -51,7 +52,7 @@ class MLP:
         rng = np.random.default_rng(seed)
         self.w = [
             (rng.standard_normal((a, b)) * np.sqrt(2.0 / a)).astype(np.float32)
-            for a, b in zip(sizes, sizes[1:])
+            for a, b in pairwise(sizes)
         ]
         self.b = [np.zeros(b, np.float32) for b in sizes[1:]]
         self._m = [np.zeros_like(p) for p in self.w + self.b]
@@ -137,7 +138,7 @@ def ece(p, y, bins=10):
     conf, hit = p.max(1), p.argmax(1) == y
     edges = np.linspace(0, 1, bins + 1)
     err = 0.0
-    for lo, hi in zip(edges, edges[1:]):
+    for lo, hi in pairwise(edges):
         m = (conf > lo) & (conf <= hi)
         if m.any():
             err += m.mean() * abs(conf[m].mean() - hit[m].mean())
