@@ -1,5 +1,7 @@
 # rules2hef
 
+[![ci](https://github.com/stefano-solutions/rules2hef/actions/workflows/ci.yml/badge.svg)](https://github.com/stefano-solutions/rules2hef/actions/workflows/ci.yml)
+
 Turn a hand-written **JSON rule set** into a small **decision model** that runs on a
 **Hailo** accelerator (Hailo-10H, Hailo-8, Hailo-8L) as a compiled HEF.
 

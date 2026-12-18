@@ -1,5 +1,10 @@
 # Changelog
 
+## unreleased
+
+- `rules2hef check --traces log.jsonl` lints on logged states instead of sampled ones.
+- GitHub Actions CI.
+
 ## 0.3.0
 
 - `rules2hef check` lints the rule set: rules shadowed by a rule that always matches first
